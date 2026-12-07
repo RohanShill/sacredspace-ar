@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#090d1a" />
+    <meta
+      name="description"
+      content="SacredSpace AR: Zero-install WebXR Hare Krishna Darshan altar & 108-bead Tulsi Japa meditation companion."
+    />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <title>SacredSpace AR — Hare Krishna Darshan &amp; Japa Companion</title>
+    <link rel="stylesheet" href="./src/styles/main.css" />
+  </head>
+  <body>
+    <video id="camera-backdrop" class="hidden" autoplay playsinline muted></video>
+    <div id="scene-container" aria-label="SacredSpace 3D Sanctuary"></div>
+
+    <!-- Landing Screen -->
+    <main id="landing-screen">
+      <section class="landing-card" aria-labelledby="app-title">
+        <div class="lotus-emblem" aria-hidden="true">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+            <path d="M12 3c2.5 3.2 3.5 6.4 3.5 9.2 0 2.7-1.6 4.8-3.5 4.8s-3.5-2.1-3.5-4.8C8.5 9.4 9.5 6.2 12 3Z" />
+            <path d="M8.7 13.8C6 12.6 4 10 3.5 7.2c2.8.5 5 2 6.2 4.3" />
+            <path d="M15.3 13.8c2.7-1.2 4.7-3.8 5.2-6.6-2.8.5-5 2-6.2 4.3" />
+            <path d="M5 17.5c2.2.8 4.6 1 7 1s4.8-.2 7-1" />
+          </svg>
+        </div>
+
+        <h1 id="app-title">SacredSpace AR</h1>
+        <p class="landing-subtitle">
+          Hare Krishna Darshan &amp; Japa Companion. Transform any quiet corner into a consecrated altar and focused meditation sanctuary.
+        </p>
+
+        <div class="feature-pills">
+          <span class="pill">WebXR SLAM Altar</span>
+          <span class="pill">108-Bead Tulsi Mala</span>
+          <span class="pill">Offline &amp; Zero Telemetry</span>
+        </div>
+
+        <div class="landing-actions">
+          <button id="btn-begin-darshan" class="btn-primary" type="button">
+            Begin Darshan
+          </button>
+          <button id="btn-begin-japa" class="btn-secondary" type="button">
+            Enter Japa Meditation
+          </button>
+        </div>
+
+        <div id="runtime-badge" class="runtime-badge">
+          Checking spatial AR capabilities...
+        </div>
+        <div class="runtime-badge" style="margin-top: 6px; font-size: 0.72rem; opacity: 0.78;">
+          3D Murti: &ldquo;Radha Krishna 03&rdquo; by Vijay Saini (CC-BY)
+        </div>
+      </section>
+    </main>
+
+    <!-- WebXR DOM Overlay & Sanctuary HUD -->
+    <div id="xr-overlay" class="hidden">
+      <header class="top-bar">
+        <div class="brand-chip" title="SacredSpace AR">
+          <span aria-hidden="true">&#x1FAB7;</span>
+          <span>SacredSpace</span>
+        </div>
+
+        <nav class="mode-toggle" aria-label="Sanctuary Mode">
+          <button id="mode-darshan-btn" class="mode-btn active" type="button">Darshan</button>
+          <button id="mode-japa-btn" class="mode-btn" type="button">Japa</button>
+        </nav>
+
+        <div class="top-actions">
+          <button id="btn-cam-toggle" class="icon-pill hidden" type="button" title="Toggle Live Camera Backdrop">
+            Camera AR
+          </button>
+          <button id="btn-tanpura-top" class="icon-pill" type="button" title="Toggle C# Tanpura Drone">
+            Tanpura
+          </button>
+          <button id="btn-sound-toggle" class="icon-pill active" type="button" title="Toggle Audio">
+            Sound On
+          </button>
+          <button id="btn-exit-sanctuary" class="icon-pill" type="button" title="Exit Sanctuary">
+            Exit
+          </button>
+        </div>
+      </header>
+
+      <!-- Mode A: Darshan HUD -->
+      <section id="darshan-hud" aria-label="Darshan Altar Controls">
+        <div id="placement-hint" class="placement-hint">
+          Aim at a floor or table, then tap to anchor the Altar
+        </div>
+
+        <div class="offering-dock">
+          <button id="btn-offer-flowers" class="offering-btn" type="button">
+            <span aria-hidden="true">&#x1F33C;</span> Offer Flowers
+          </button>
+          <button id="btn-offer-aarti" class="offering-btn" type="button">
+            <span aria-hidden="true">&#x1FA94;</span> Offer Aarti
+          </button>
+          <button id="btn-ring-bell" class="offering-btn" type="button">
+            <span aria-hidden="true">&#x1F514;</span> Ring Bell
+          </button>
+          <button id="btn-replace-altar" class="offering-btn" type="button">
+            <span aria-hidden="true">&#x27F3;</span> Re-place
+          </button>
+          <button id="btn-load-glb" class="offering-btn" type="button" title="Load a local .glb 3D Krishna model">
+            <span aria-hidden="true">&#x1F4E6;</span> Load .glb
+          </button>
+          <input id="input-glb-file" type="file" accept=".glb,.gltf" hidden />
+        </div>
+      </section>
+
+      <!-- Mode B: Japa Meditation HUD -->
+      <section id="japa-hud" class="hidden" aria-label="Japa Meditation Companion">
+        <div class="japa-meters">
+          <div class="meter-pill">
+            Bead: <strong id="hud-bead-count">0 / 108</strong>
+          </div>
+          <div class="meter-pill">
+            Rounds: <strong id="hud-round-count">0 / 16</strong>
+          </div>
+          <div class="meter-pill direction-pill" id="hud-direction">
+            &#x21BB; Forward
+          </div>
+          <div class="meter-pill" id="hud-timer">00:00</div>
+        </div>
+
+        <div id="japa-tap-zone" role="button" tabindex="0" aria-label="Tap right half of screen to advance one Japa bead">
+          <div id="japa-tap-hint" class="japa-tap-hint">
+            Tap right side to chant
+          </div>
+        </div>
+
+        <div class="mantra-card" aria-label="Hare Krishna Mahamantra">
+          <div class="mantra-lines">
+            Hare Krishna Hare Krishna<br />
+            Krishna Krishna Hare Hare<br />
+            Hare Rama Hare Rama<br />
+            Rama Rama Hare Hare
+          </div>
+        </div>
+
+        <footer class="japa-footer">
+          <span class="japa-stat">Streak: <b id="hud-streak">0d</b></span>
+          <span class="japa-stat">Lifetime: <b id="hud-lifetime">0</b></span>
+          <button id="btn-japa-advance" class="offering-btn" type="button">
+            +1 Bead
+          </button>
+          <button id="btn-japa-reset" class="offering-btn" type="button">
+            Reset Round
+          </button>
+        </footer>
+      </section>
+    </div>
+
+    <div id="sumeru-toast" role="status" aria-live="polite">
+      Sumeru Reached — Round Complete &amp; Mala Reversed
+    </div>
+
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>

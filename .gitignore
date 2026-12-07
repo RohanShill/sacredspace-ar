@@ -1,0 +1,21 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+
+# Android Gradle build artifacts & staged duplicate assets
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/assets/models/krishna.glb
+android/local.properties
+android/debug.keystore
+
+# Compiled APK (upload via GitHub Releases instead of git history)
+*.apk
+*.apk.idsig
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

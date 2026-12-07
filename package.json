@@ -1,0 +1,21 @@
+{
+  "name": "sacredspace-ar",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SacredSpace AR: Hare Krishna Darshan & Japa Companion — WebXR & Three.js spiritual sanctuary",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "build:apk": "powershell -ExecutionPolicy Bypass -File scripts/build-apk.ps1",
+    "preview": "vite preview --host",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "vite": "^6.2.0",
+    "vitest": "^3.1.1"
+  }
+}
