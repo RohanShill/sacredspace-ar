@@ -561,6 +561,11 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   pointerDownPos = null;
   if (dist > 8) return; // Was an OrbitControls drag, not a tap
 
+  if (currentMode === 'japa') {
+    handleAdvanceJapa();
+    return;
+  }
+
   if (currentMode === 'darshan' && !altarAnchored) {
     pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
     pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;

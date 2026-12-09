@@ -195,14 +195,13 @@
         android:paddingBottom="20dp"
         android:visibility="gone">
 
-        <!-- Invisible Right-Hemisphere Touch Surface -->
+        <!-- Full-area Touch Surface for effortless thumb chanting anywhere on screen -->
         <View
             android:id="@+id/japaTapZone"
-            android:layout_width="220dp"
+            android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:layout_gravity="end"
-            android:layout_marginTop="56dp"
-            android:layout_marginBottom="72dp" />
+            android:clickable="true"
+            android:focusable="true" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -284,7 +283,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Tap right side of screen to advance bead"
+                android:text="Tap anywhere on screen to chant"
                 android:textColor="#C2B8A3"
                 android:textSize="11sp" />
         </LinearLayout>
