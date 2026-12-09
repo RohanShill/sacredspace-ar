@@ -108,10 +108,9 @@ class MainActivity : AppCompatActivity() {
     // Mode B: Non-AR Japa Mala inside SceneView
     private var malaContainer: Node? = null
     private var malaAttached = false
-    private val malaBeads = mutableListOf<SphereNode>()
+    private val malaBeads = mutableListOf<Node>()
     private var sumeruNode: Node? = null
-    private lateinit var tulsiMaterial: MaterialInstance
-    private lateinit var activeGoldMaterial: MaterialInstance
+    private var activeBeadNode: Node? = null
     private var highlightedBeadIndex = -1
     private var targetWheelOffset = 0f
     private var currentWheelOffset = 0f
@@ -531,49 +530,61 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildJapaMalaNode() {
         val engine = sceneView.engine
-        val matLoader = sceneView.materialLoader
-        val tulsiMat = matLoader.createColorInstance(Color.rgb(168, 112, 62), 0.08f, 0.50f, 0.35f)
-        val goldMat = matLoader.createColorInstance(Color.rgb(255, 218, 78), 0.35f, 0.16f, 0.95f)
-        tulsiMaterial = tulsiMat
-        activeGoldMaterial = goldMat
-        val sumeruMat = matLoader.createColorInstance(Color.rgb(235, 172, 52), 0.65f, 0.22f, 0.8f)
-        val tasselMat = matLoader.createColorInstance(Color.rgb(220, 44, 52), 0.05f, 0.65f, 0.25f)
+        val modelLoader = sceneView.modelLoader
 
         val container = Node(engine).apply {
             position = Position(0f, 0.02f, 0f)
         }
 
-        val malaLight = LightNode(engine, LightManager.Type.POINT) {
-            color(1.0f, 0.90f, 0.68f)
-            intensity(85_000f)
-            falloff(2.0f)
+        val malaKeyLight = LightNode(engine, LightManager.Type.POINT) {
+            color(1.0f, 0.92f, 0.74f)
+            intensity(95_000f)
+            falloff(2.2f)
         }.apply {
-            position = Position(0f, 0.08f, 0.35f)
+            position = Position(0.08f, 0.14f, 0.36f)
         }
-        container.addChildNode(malaLight)
-
-        for (i in 0 until SadhanaStore.BEADS_PER_ROUND) {
-            val bead = SphereNode(engine, 0.0092f, materialInstance = tulsiMat)
-            container.addChildNode(bead)
-            malaBeads.add(bead)
+        val malaFillLight = LightNode(engine, LightManager.Type.POINT) {
+            color(0.95f, 0.80f, 0.56f)
+            intensity(45_000f)
+            falloff(2.2f)
+        }.apply {
+            position = Position(-0.14f, -0.10f, 0.28f)
         }
-
-        val sumeruGroup = Node(engine)
-        val sumeru = SphereNode(engine, 0.0155f, materialInstance = sumeruMat)
-        val sumeruCap = CylinderNode(engine, 0.0105f, 0.011f, materialInstance = goldMat).apply {
-            position = Position(0f, -0.0135f, 0f)
-        }
-        val sumeruTassel = CylinderNode(engine, 0.0058f, 0.044f, materialInstance = tasselMat).apply {
-            position = Position(0f, -0.040f, 0f)
-        }
-        sumeruGroup.addChildNode(sumeru)
-        sumeruGroup.addChildNode(sumeruCap)
-        sumeruGroup.addChildNode(sumeruTassel)
-        container.addChildNode(sumeruGroup)
-        sumeruNode = sumeruGroup
+        container.addChildNode(malaKeyLight)
+        container.addChildNode(malaFillLight)
 
         malaContainer = container
-        setActiveBeadTarget(store.currentBead, snap = true)
+
+        // Load high-craft sculpted Tulsi bead instances, Sumeru crown + tassel, active halo bead, and braided cord
+        lifecycleScope.launch {
+            val cordInst = modelLoader.loadModelInstance("models/mala_cord.glb")
+            if (cordInst != null) {
+                container.addChildNode(ModelNode(modelInstance = cordInst, autoAnimate = false))
+            }
+
+            val beadInstances = modelLoader.loadInstancedModel("models/tulsi_bead.glb", SadhanaStore.BEADS_PER_ROUND)
+            beadInstances.forEach { inst ->
+                val node = ModelNode(modelInstance = inst, autoAnimate = false)
+                container.addChildNode(node)
+                malaBeads.add(node)
+            }
+
+            val sumeruInst = modelLoader.loadModelInstance("models/sumeru.glb")
+            if (sumeruInst != null) {
+                val sNode = ModelNode(modelInstance = sumeruInst, autoAnimate = false)
+                container.addChildNode(sNode)
+                sumeruNode = sNode
+            }
+
+            val activeInst = modelLoader.loadModelInstance("models/active_bead.glb")
+            if (activeInst != null) {
+                val aNode = ModelNode(modelInstance = activeInst, autoAnimate = false)
+                container.addChildNode(aNode)
+                activeBeadNode = aNode
+            }
+
+            setActiveBeadTarget(store.currentBead, snap = true)
+        }
     }
 
     private fun setActiveBeadTarget(activeIndex: Int, snap: Boolean = false) {
@@ -586,15 +597,10 @@ class MainActivity : AppCompatActivity() {
         for (i in malaBeads.indices) {
             val bead = malaBeads[i]
             if (i == activeIndex) {
-                bead.scale = Scale(1.65f)
-                if (highlightedBeadIndex != i) {
-                    bead.materialInstance = activeGoldMaterial
-                }
+                bead.isVisible = false
             } else {
+                bead.isVisible = true
                 bead.scale = Scale(1.0f)
-                if (highlightedBeadIndex == i) {
-                    bead.materialInstance = tulsiMaterial
-                }
             }
         }
         highlightedBeadIndex = activeIndex
@@ -623,12 +629,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Gentle alive pulse on the golden active bead halo
+        activeBeadNode?.let { aNode ->
+            val pulse = 1.0f + sin(elapsedSec * 4.0f) * 0.07f
+            aNode.scale = Scale(pulse)
+        }
+
         if (moved || rippleTimer >= 0f) {
             applyWheelPositions(currentWheelOffset)
         }
     }
 
     private fun applyWheelPositions(offset: Float) {
+        if (malaBeads.isEmpty()) return
         val totalSlots = SadhanaStore.BEADS_PER_ROUND + 1
 
         fun teardropPos(uRaw: Float): Position {
@@ -640,24 +653,40 @@ class MainActivity : AppCompatActivity() {
             return Position(x, y, z)
         }
 
-        sumeruNode?.position = teardropPos(offset)
+        fun teardropTangentDegZ(uRaw: Float): Float {
+            val p0 = teardropPos(uRaw - 0.004f)
+            val p1 = teardropPos(uRaw + 0.004f)
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            return Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat() - 90f
+        }
+
+        sumeruNode?.let { sNode ->
+            sNode.position = teardropPos(offset)
+            sNode.rotation = Rotation(0f, 0f, sin(elapsedSec * 2.0f) * 2.5f)
+        }
 
         for (i in malaBeads.indices) {
             val slot = i + 1
             val u = slot.toFloat() / totalSlots + offset
             val bead = malaBeads[i]
-            bead.position = teardropPos(u)
+            val pos = teardropPos(u)
+            val rotZ = teardropTangentDegZ(u)
+            bead.position = pos
+            bead.rotation = Rotation(0f, 0f, rotZ)
+
+            if (i == highlightedBeadIndex) {
+                activeBeadNode?.let { aNode ->
+                    aNode.position = pos
+                    aNode.rotation = Rotation(0f, 0f, rotZ)
+                }
+            }
 
             if (rippleTimer >= 0f) {
                 val norm = i.toFloat() / SadhanaStore.BEADS_PER_ROUND
                 val dist = kotlin.math.abs(norm - rippleTimer)
-                if (dist < 0.09f) {
-                    bead.scale = Scale(1.55f)
-                    bead.materialInstance = activeGoldMaterial
-                } else if (i != highlightedBeadIndex) {
-                    bead.scale = Scale(1.0f)
-                    bead.materialInstance = tulsiMaterial
-                }
+                val wave = (1f - dist * 10f).coerceIn(0f, 1f)
+                bead.scale = Scale(1.0f + wave * 0.42f)
             }
         }
     }
