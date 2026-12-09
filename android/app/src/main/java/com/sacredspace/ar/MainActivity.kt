@@ -175,6 +175,7 @@ class MainActivity : AppCompatActivity() {
 
             updateAarti(dt)
             updatePetals(dt)
+            updateJapaMalaPose(dt, snap = false)
         }
     }
 
@@ -386,33 +387,89 @@ class MainActivity : AppCompatActivity() {
     private fun buildJapaMalaNode() {
         val engine = arSceneView.engine
         val matLoader = arSceneView.materialLoader
-        val tulsiMat = matLoader.createColorInstance(Color.rgb(142, 92, 52), 0.08f, 0.58f, 0.3f)
-        val goldMat = matLoader.createColorInstance(Color.rgb(255, 198, 56), 0.7f, 0.2f, 0.8f)
+        val tulsiMat = matLoader.createColorInstance(Color.rgb(154, 102, 58), 0.08f, 0.55f, 0.35f)
+        val goldMat = matLoader.createColorInstance(Color.rgb(255, 206, 64), 0.75f, 0.2f, 0.85f)
         tulsiMaterial = tulsiMat
         activeGoldMaterial = goldMat
-        val sumeruMat = matLoader.createColorInstance(Color.rgb(218, 152, 44), 0.6f, 0.3f, 0.6f)
+        val sumeruMat = matLoader.createColorInstance(Color.rgb(232, 168, 48), 0.7f, 0.25f, 0.7f)
+        val tasselMat = matLoader.createColorInstance(Color.rgb(214, 48, 54), 0.05f, 0.7f, 0.2f)
 
         val container = Node(engine).apply {
             isVisible = false
-            // Floating ergonomically at chest height ~0.55m forward of camera
-            position = Position(0f, -0.06f, -0.55f)
+            position = Position(0f, 0f, -0.52f)
         }
+
+        // Dedicated warm key light so the Mala beads glow clearly regardless of room brightness
+        val malaLight = LightNode(engine, LightManager.Type.POINT) {
+            color(1.0f, 0.88f, 0.65f)
+            intensity(55_000f)
+            falloff(1.6f)
+        }.apply {
+            position = Position(0f, 0.06f, 0.28f)
+        }
+        container.addChildNode(malaLight)
 
         // 108 Tulsi Beads arranged along an ergonomic teardrop oval
         for (i in 0 until SadhanaStore.BEADS_PER_ROUND) {
-            val bead = SphereNode(engine, 0.0072f, materialInstance = tulsiMat)
+            val bead = SphereNode(engine, 0.0092f, materialInstance = tulsiMat)
             container.addChildNode(bead)
             malaBeads.add(bead)
         }
 
-        // Enlarged Sumeru Bead
-        val sumeru = SphereNode(engine, 0.0125f, materialInstance = sumeruMat)
-        container.addChildNode(sumeru)
-        sumeruNode = sumeru
+        // Enlarged Sumeru Bead + Golden Cap + Silk Tassel
+        val sumeruGroup = Node(engine)
+        val sumeru = SphereNode(engine, 0.0155f, materialInstance = sumeruMat)
+        val sumeruCap = CylinderNode(engine, 0.011f, 0.012f, materialInstance = goldMat).apply {
+            position = Position(0f, -0.014f, 0f)
+        }
+        val sumeruTassel = CylinderNode(engine, 0.006f, 0.048f, materialInstance = tasselMat).apply {
+            position = Position(0f, -0.042f, 0f)
+        }
+        sumeruGroup.addChildNode(sumeru)
+        sumeruGroup.addChildNode(sumeruCap)
+        sumeruGroup.addChildNode(sumeruTassel)
+        container.addChildNode(sumeruGroup)
+        sumeruNode = sumeruGroup
 
-        arSceneView.cameraNode.addChildNode(container)
+        // Register directly in ARSceneView scene graph (cameraNode children aren't scene renderables)
+        arSceneView.addChildNode(container)
         malaContainer = container
         layoutMalaBeads(store.currentBead)
+    }
+
+    private fun updateJapaMalaPose(dt: Float, snap: Boolean) {
+        if (currentMode != "japa") return
+        val container = malaContainer ?: return
+        val cam = arSceneView.cameraNode
+        val camPos = cam.worldPosition
+        val fwd = cam.forwardDirection
+
+        val fx = fwd.x
+        val fz = fwd.z
+        val fLen = kotlin.math.hypot(fx, fz)
+        val nx = if (fLen > 0.001f) fx / fLen else 0f
+        val nz = if (fLen > 0.001f) fz / fLen else -1f
+
+        val targetX = camPos.x + nx * 0.52f
+        val targetY = camPos.y - 0.08f
+        val targetZ = camPos.z + nz * 0.52f
+
+        if (snap) {
+            container.position = Position(targetX, targetY, targetZ)
+        } else {
+            val cur = container.position
+            val alpha = (dt * 6f).coerceIn(0f, 1f)
+            container.position = Position(
+                cur.x + (targetX - cur.x) * alpha,
+                cur.y + (targetY - cur.y) * alpha,
+                cur.z + (targetZ - cur.z) * alpha
+            )
+        }
+
+        container.lookAt(
+            Position(camPos.x, container.position.y + 0.02f, camPos.z),
+            Position(0f, 1f, 0f)
+        )
     }
 
     private fun layoutMalaBeads(activeIndex: Int) {
@@ -464,6 +521,9 @@ class MainActivity : AppCompatActivity() {
 
         anchorNode?.isVisible = isDarshan
         malaContainer?.isVisible = !isDarshan
+        if (!isDarshan) {
+            updateJapaMalaPose(0.016f, snap = true)
+        }
         arSceneView.planeRenderer.isVisible = isDarshan && anchorNode == null
     }
 
