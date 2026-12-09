@@ -37,7 +37,7 @@ const btnBeginJapa = document.getElementById('btn-begin-japa');
 const xrOverlay = document.getElementById('xr-overlay');
 const modeDarshanBtn = document.getElementById('mode-darshan-btn');
 const modeJapaBtn = document.getElementById('mode-japa-btn');
-const btnCamToggle = document.getElementById('btn-cam-toggle');
+const btnDarshanAr = document.getElementById('btn-darshan-ar');
 const btnTanpuraTop = document.getElementById('btn-tanpura-top');
 const btnSoundToggle = document.getElementById('btn-sound-toggle');
 const btnExitSanctuary = document.getElementById('btn-exit-sanctuary');
@@ -129,6 +129,7 @@ scene.add(japaMala.object);
 // Application State
 let sadhanaState = loadSadhanaState();
 let arSupported = false;
+let darshanArEnabled = false;
 let cameraStream = null;
 let cameraBackdropActive = false;
 let inSession = false;
@@ -243,8 +244,6 @@ async function startCameraBackdrop() {
     cameraBackdrop.classList.remove('hidden');
     cameraBackdropActive = true;
     fallbackEnv.object.visible = false;
-    btnCamToggle.classList.add('active');
-    btnCamToggle.textContent = 'Camera On';
     return true;
   } catch {
     cameraBackdropActive = false;
@@ -260,14 +259,82 @@ function stopCameraBackdrop() {
   cameraBackdrop.srcObject = null;
   cameraBackdrop.classList.add('hidden');
   cameraBackdropActive = false;
-  btnCamToggle.classList.remove('active');
-  btnCamToggle.textContent = 'Camera AR';
   if (inSession && currentMode === 'darshan' && !runtime.isAR) {
     fallbackEnv.object.visible = true;
   }
 }
 
-function switchMode(mode) {
+function updateDarshanArUI() {
+  btnDarshanAr.classList.toggle('active', darshanArEnabled);
+  btnDarshanAr.innerHTML = darshanArEnabled
+    ? '<span aria-hidden="true">&#x1F4F7;</span> AR: On'
+    : '<span aria-hidden="true">&#x1F4F7;</span> AR: Off';
+  btnReplaceAltar.classList.toggle('hidden', !darshanArEnabled);
+}
+
+async function setDarshanArEnabled(enabled) {
+  if (darshanArEnabled === enabled) return;
+  darshanArEnabled = enabled;
+  updateDarshanArUI();
+
+  if (enabled) {
+    if (arSupported) {
+      try {
+        fallbackEnv.object.visible = false;
+        await runtime.startARSession({
+          onSelect: () => {
+            if (currentMode === 'darshan' && !altarAnchored && runtime.hasHit) {
+              setAltarAnchored(true, runtime.latestHitMatrix);
+            }
+          },
+          onEnd: () => {
+            if (darshanArEnabled) {
+              darshanArEnabled = false;
+              updateDarshanArUI();
+              fallbackEnv.object.visible = currentMode === 'darshan';
+              if (currentMode === 'darshan' && !altarAnchored) {
+                fallbackReticleMatrix.makeTranslation(0, 0, 0);
+                setAltarAnchored(true, fallbackReticleMatrix);
+              }
+            }
+          },
+        });
+        setAltarAnchored(false);
+        return;
+      } catch {
+        // Downgrade cleanly to camera backdrop AR if WebXR fails
+      }
+    }
+
+    const camStarted = await startCameraBackdrop();
+    if (!camStarted) {
+      showSumeruToast('Camera unavailable — continuing in Normal 3D Darshan');
+      darshanArEnabled = false;
+      updateDarshanArUI();
+      fallbackEnv.object.visible = true;
+      return;
+    }
+    setAltarAnchored(false);
+  } else {
+    if (runtime.isAR) {
+      try {
+        await runtime.endARSession();
+      } catch {
+        runtime.cleanupAR();
+      }
+    }
+    stopCameraBackdrop();
+    lotusReticle.setTrackingState({ visible: false, locked: false });
+    if (currentMode === 'darshan') {
+      fallbackEnv.object.visible = true;
+      fallbackReticleMatrix.makeTranslation(0, 0, 0);
+      setAltarAnchored(true, fallbackReticleMatrix);
+      runtime.frameFallbackMode('darshan');
+    }
+  }
+}
+
+async function switchMode(mode) {
   currentMode = mode;
   const isDarshan = mode === 'darshan';
 
@@ -277,38 +344,28 @@ function switchMode(mode) {
   japaHud.classList.toggle('hidden', isDarshan);
 
   if (isDarshan) {
-    if (!altarAnchored) {
+    if (!darshanArEnabled) {
+      fallbackEnv.object.visible = true;
+      if (!altarAnchored) {
+        fallbackReticleMatrix.makeTranslation(0, 0, 0);
+        setAltarAnchored(true, fallbackReticleMatrix);
+      }
+      runtime.frameFallbackMode('darshan');
+    } else if (!altarAnchored) {
       placementHint.classList.remove('hidden');
     }
-    if (!runtime.isAR) {
-      fallbackEnv.object.visible = !cameraBackdropActive;
-      runtime.frameFallbackMode('darshan');
-    }
   } else {
+    // AR mode does NOT apply to Japa: turn off AR if active in Darshan
+    if (darshanArEnabled) {
+      await setDarshanArEnabled(false);
+    }
     lotusReticle.setTrackingState({ visible: false, locked: false });
+    fallbackEnv.object.visible = false;
     japaMala.object.visible = true;
     japaLastTick = performance.now();
-
-    if (runtime.isAR) {
-      // Snap initial ergonomic suspension right in front of user at chest height
-      camera.getWorldPosition(camPos);
-      camera.getWorldQuaternion(camQuat);
-      forwardVec.set(0, 0, -1).applyQuaternion(camQuat);
-      forwardVec.y = 0;
-      if (forwardVec.lengthSq() < 0.001) forwardVec.set(0, 0, -1);
-      forwardVec.normalize();
-
-      japaMala.object.position
-        .copy(camPos)
-        .addScaledVector(forwardVec, 0.56);
-      japaMala.object.position.y = camPos.y - 0.12;
-      japaMala.object.lookAt(camPos.x, japaMala.object.position.y + 0.04, camPos.z);
-    } else {
-      fallbackEnv.object.visible = false;
-      japaMala.object.position.set(0, -0.02, 0);
-      japaMala.object.rotation.set(0, 0, 0);
-      runtime.frameFallbackMode('japa');
-    }
+    japaMala.object.position.set(0, -0.02, 0);
+    japaMala.object.rotation.set(0, 0, 0);
+    runtime.frameFallbackMode('japa');
   }
 }
 
@@ -348,51 +405,25 @@ function handleAdvanceJapa() {
 async function enterSanctuary(initialMode = 'darshan') {
   audio.ensureContext();
   inSession = true;
+  darshanArEnabled = false;
+  updateDarshanArUI();
   landingScreen.classList.add('hidden');
   xrOverlay.classList.remove('hidden');
 
-  if (arSupported) {
-    try {
-      fallbackEnv.object.visible = false;
-      await runtime.startARSession({
-        onSelect: () => {
-          if (currentMode === 'darshan' && !altarAnchored && runtime.hasHit) {
-            setAltarAnchored(true, runtime.latestHitMatrix);
-          }
-        },
-        onEnd: () => {
-          exitSanctuary();
-        },
-      });
-    } catch {
-      // Graceful downgrade to Camera Backdrop / 3D Sanctuary Fallback if WebXR fails
-      btnCamToggle.classList.remove('hidden');
-      const camStarted = await startCameraBackdrop();
-      fallbackEnv.object.visible = !camStarted;
-    }
-  } else {
-    btnCamToggle.classList.remove('hidden');
-    const camStarted = await startCameraBackdrop();
-    fallbackEnv.object.visible = !camStarted;
-  }
-
-  setAltarAnchored(false);
-  switchMode(initialMode);
+  // Start in clean Normal 3D Sanctuary mode (user can toggle AR ON inside Darshan)
+  fallbackEnv.object.visible = initialMode === 'darshan';
+  fallbackReticleMatrix.makeTranslation(0, 0, 0);
+  setAltarAnchored(true, fallbackReticleMatrix);
+  await switchMode(initialMode);
   syncAudioUI();
   syncJapaHUD();
 }
 
 async function exitSanctuary() {
   inSession = false;
-  if (runtime.isAR) {
-    try {
-      await runtime.endARSession();
-    } catch {
-      runtime.cleanupAR();
-    }
+  if (darshanArEnabled) {
+    await setDarshanArEnabled(false);
   }
-  stopCameraBackdrop();
-  btnCamToggle.classList.add('hidden');
   audio.stopTanpura();
   aartiDiya.setActive(false);
   btnOfferAarti.classList.remove('active');
@@ -410,22 +441,16 @@ btnExitSanctuary.addEventListener('click', () => exitSanctuary());
 modeDarshanBtn.addEventListener('click', () => switchMode('darshan'));
 modeJapaBtn.addEventListener('click', () => switchMode('japa'));
 
+btnDarshanAr.addEventListener('click', () => {
+  if (currentMode !== 'darshan') return;
+  setDarshanArEnabled(!darshanArEnabled);
+});
+
 btnSoundToggle.addEventListener('click', () => {
   sadhanaState.soundEnabled = !sadhanaState.soundEnabled;
   audio.setEnabled(sadhanaState.soundEnabled);
   saveSadhanaState(sadhanaState);
   syncAudioUI();
-});
-
-btnCamToggle.addEventListener('click', async () => {
-  if (cameraBackdropActive) {
-    stopCameraBackdrop();
-  } else {
-    const ok = await startCameraBackdrop();
-    if (!ok) {
-      showSumeruToast('Camera unavailable or permission denied — using 3D Sanctuary');
-    }
-  }
 });
 
 btnTanpuraTop.addEventListener('click', () => {
@@ -623,8 +648,8 @@ renderer.setAnimationLoop((timestamp, frame) => {
     japaMala.object.visible = false;
   }
 
-  // WebXR Hit-Test & Reticle Updates
-  if (inSession && currentMode === 'darshan' && !altarAnchored) {
+  // WebXR Hit-Test & Reticle Updates (Darshan AR mode only)
+  if (inSession && currentMode === 'darshan' && darshanArEnabled && !altarAnchored) {
     if (runtime.isAR && frame) {
       const hitFound = runtime.updateHitTest(frame);
       if (hitFound) {
@@ -634,7 +659,7 @@ renderer.setAnimationLoop((timestamp, frame) => {
         lotusReticle.setTrackingState({ visible: false, locked: false });
       }
     } else if (!runtime.isAR) {
-      // Fallback floor hover reticle
+      // Camera backdrop floor hover reticle
       raycaster.setFromCamera(pointerNDC, camera);
       const hits = raycaster.intersectObject(fallbackEnv.floorMesh, false);
       if (hits.length > 0) {
@@ -644,29 +669,6 @@ renderer.setAnimationLoop((timestamp, frame) => {
       }
       lotusReticle.setPoseFromMatrix(fallbackReticleMatrix.elements);
       lotusReticle.setTrackingState({ visible: true, locked: true });
-    }
-  }
-
-  // Ergonomic Chest-Height Suspension in AR Japa Mode
-  if (inSession && currentMode === 'japa' && runtime.isAR) {
-    camera.getWorldPosition(camPos);
-    camera.getWorldQuaternion(camQuat);
-    forwardVec.set(0, 0, -1).applyQuaternion(camQuat);
-    forwardVec.y = 0;
-    if (forwardVec.lengthSq() > 0.001) {
-      forwardVec.normalize();
-      targetMalaPos.copy(camPos).addScaledVector(forwardVec, 0.56);
-      targetMalaPos.y = camPos.y - 0.12;
-      japaMala.object.position.lerp(targetMalaPos, Math.min(1, dt * 4.2));
-
-      lookTargetVec.set(camPos.x, japaMala.object.position.y + 0.05, camPos.z);
-      lookMatrix.lookAt(
-        lookTargetVec,
-        japaMala.object.position,
-        upVec
-      );
-      targetQuat.setFromRotationMatrix(lookMatrix);
-      japaMala.object.quaternion.slerp(targetQuat, Math.min(1, dt * 4.2));
     }
   }
 

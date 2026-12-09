@@ -352,6 +352,10 @@ body {
   color: var(--gold-bright);
 }
 
+.offering-btn.hidden {
+  display: none;
+}
+
 /* Mode B: Japa Meditation HUD */
 #japa-hud {
   flex: 1;

@@ -4,10 +4,18 @@
     android:layout_height="match_parent"
     android:background="#090D1A">
 
-    <io.github.sceneview.ar.ARSceneView
-        android:id="@+id/arSceneView"
+    <!-- Normal 3D Sanctuary View (Darshan Normal Mode & Japa Mode — No AR camera) -->
+    <io.github.sceneview.SceneView
+        android:id="@+id/sceneView"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
+
+    <!-- Dedicated Google ARCore Host (Active ONLY when Darshan AR toggle is ON) -->
+    <FrameLayout
+        android:id="@+id/arContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
 
     <!-- Top Navigation & Mode Toggle -->
     <LinearLayout
@@ -129,6 +137,21 @@
                 android:padding="8dp">
 
                 <Button
+                    android:id="@+id/btnDarshanAr"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_glass_pill"
+                    android:minWidth="0dp"
+                    android:paddingStart="14dp"
+                    android:paddingEnd="14dp"
+                    android:text="AR: Off"
+                    android:textAllCaps="false"
+                    android:textColor="#FAF5EA"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <Button
                     android:id="@+id/btnOfferFlowers"
                     android:layout_width="wrap_content"
                     android:layout_height="40dp"
@@ -181,7 +204,8 @@
                     android:text="Re-place"
                     android:textAllCaps="false"
                     android:textColor="#FAF5EA"
-                    android:textSize="13sp" />
+                    android:textSize="13sp"
+                    android:visibility="gone" />
             </LinearLayout>
         </HorizontalScrollView>
     </FrameLayout>

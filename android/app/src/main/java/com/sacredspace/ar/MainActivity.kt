@@ -16,12 +16,19 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import com.google.android.filament.Engine
 import com.google.android.filament.LightManager
+import com.google.android.filament.MaterialInstance
+import com.google.android.filament.Skybox
 import com.google.ar.core.Config
+import com.google.ar.core.HitResult
 import com.google.ar.core.Plane
 import com.google.ar.core.TrackingState
+import io.github.sceneview.SceneView
 import io.github.sceneview.ar.ARSceneView
 import io.github.sceneview.ar.node.AnchorNode
+import io.github.sceneview.loaders.MaterialLoader
+import io.github.sceneview.loaders.ModelLoader
 import io.github.sceneview.math.Position
 import io.github.sceneview.math.Rotation
 import io.github.sceneview.math.Scale
@@ -35,12 +42,16 @@ import io.github.sceneview.node.SphereNode
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.random.Random
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var arSceneView: ARSceneView
+    private lateinit var sceneView: SceneView
+    private lateinit var arContainer: FrameLayout
+    private var arSceneView: ARSceneView? = null
+
     private lateinit var store: SadhanaStore
     private val audio = SacredAudio()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -51,6 +62,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPlacementHint: TextView
     private lateinit var btnModeDarshan: Button
     private lateinit var btnModeJapa: Button
+    private lateinit var btnDarshanAr: Button
+    private lateinit var btnReplace: Button
     private lateinit var btnTanpura: Button
     private lateinit var btnSound: Button
     private lateinit var btnOfferAarti: Button
@@ -61,20 +74,21 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvTapHint: TextView
     private lateinit var tvToast: TextView
 
-    // AR Scene State
+    // Mode State: AR applies ONLY to Darshan when toggled ON
     private var currentMode = "darshan"
-    private var anchorNode: AnchorNode? = null
-    private var altarRoot: Node? = null
+    private var darshanArActive = false
 
-    // Aarti Diya State
-    private var aartiActive = false
-    private var diyaNode: Node? = null
-    private var diyaLight: LightNode? = null
-    private var aartiAngle = 0f
+    // Shared Altar & Offering state (bound to whichever view is active: Normal SceneView or ARSceneView)
+    private data class AltarBundle(
+        val root: Node,
+        val diyaNode: Node,
+        val engine: Engine,
+        val matLoader: MaterialLoader
+    )
 
-    // Pushpanjali Petals
     private data class Petal(
         val node: CubeNode,
+        val parent: Node,
         var x: Float,
         var y: Float,
         var z: Float,
@@ -83,15 +97,21 @@ class MainActivity : AppCompatActivity() {
         var settled: Boolean = false,
         var age: Float = 0f
     )
+
+    private var normalAltar: AltarBundle? = null
+    private var arAnchorNode: AnchorNode? = null
+    private var arAltar: AltarBundle? = null
+    private var aartiActive = false
+    private var aartiAngle = 0f
     private val petals = mutableListOf<Petal>()
 
-    // Mode B: Japa Mala suspended in AR camera coordinate frame
+    // Mode B: Non-AR Japa Mala inside SceneView
     private var malaContainer: Node? = null
     private var malaAttached = false
     private val malaBeads = mutableListOf<SphereNode>()
     private var sumeruNode: Node? = null
-    private lateinit var tulsiMaterial: com.google.android.filament.MaterialInstance
-    private lateinit var activeGoldMaterial: com.google.android.filament.MaterialInstance
+    private lateinit var tulsiMaterial: MaterialInstance
+    private lateinit var activeGoldMaterial: MaterialInstance
     private var highlightedBeadIndex = -1
     private var targetWheelOffset = 0f
     private var currentWheelOffset = 0f
@@ -106,19 +126,23 @@ class MainActivity : AppCompatActivity() {
 
         store = SadhanaStore(this)
         bindViews()
-        setupARScene()
+        setupNormalSceneView()
         setupHUDListeners()
+        switchMode("darshan")
         syncJapaHUD()
         syncAudioUI()
     }
 
     private fun bindViews() {
-        arSceneView = findViewById(R.id.arSceneView)
+        sceneView = findViewById(R.id.sceneView)
+        arContainer = findViewById(R.id.arContainer)
         darshanHud = findViewById(R.id.darshanHud)
         japaHud = findViewById(R.id.japaHud)
         tvPlacementHint = findViewById(R.id.tvPlacementHint)
         btnModeDarshan = findViewById(R.id.btnModeDarshan)
         btnModeJapa = findViewById(R.id.btnModeJapa)
+        btnDarshanAr = findViewById(R.id.btnDarshanAr)
+        btnReplace = findViewById(R.id.btnReplace)
         btnTanpura = findViewById(R.id.btnTanpura)
         btnSound = findViewById(R.id.btnSound)
         btnOfferAarti = findViewById(R.id.btnOfferAarti)
@@ -130,68 +154,47 @@ class MainActivity : AppCompatActivity() {
         tvToast = findViewById(R.id.tvToast)
     }
 
-    private fun setupARScene() {
-        arSceneView.lifecycle = lifecycle
-        arSceneView.planeRenderer.isEnabled = true
+    private fun setupNormalSceneView() {
+        sceneView.lifecycle = lifecycle
+        sceneView.skybox = Skybox.Builder()
+            .color(0.035f, 0.051f, 0.102f, 1.0f) // #090D1A deep temple indigo
+            .build(sceneView.engine)
 
-        arSceneView.configureSession { _, config ->
-            config.depthMode = Config.DepthMode.AUTOMATIC
-            config.instantPlacementMode = Config.InstantPlacementMode.LOCAL_Y_UP
-            config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
-            config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+        // Build Normal 3D Darshan Altar (no AR needed)
+        normalAltar = createAltarBundle(
+            engine = sceneView.engine,
+            matLoader = sceneView.materialLoader,
+            modelLoader = sceneView.modelLoader,
+            includeFloorDisc = true
+        ).also { bundle ->
+            sceneView.addChildNode(bundle.root)
         }
 
-        // Build eye-level Japa Mala attached gently to the camera frame
+        // Build Non-AR 108-bead Tulsi Japa Mala
         buildJapaMalaNode()
 
-        // Tap plane to anchor Radha Krishna Altar using real Google ARCore hitTest
-        arSceneView.setOnTouchListener { _, event ->
-            if (currentMode != "darshan" || anchorNode != null) {
-                return@setOnTouchListener false
-            }
-            if (event.action == MotionEvent.ACTION_UP) {
-                val frame = arSceneView.frame
-                if (frame != null) {
-                    val hit = frame.hitTest(event.x, event.y).firstOrNull { result ->
-                        val trackable = result.trackable
-                        trackable is Plane &&
-                            trackable.trackingState == TrackingState.TRACKING &&
-                            trackable.isPoseInPolygon(result.hitPose)
-                    } ?: frame.hitTest(event.x, event.y).firstOrNull()
-
-                    if (hit != null) {
-                        placeAltarAtHit(hit)
-                    } else {
-                        showToast("Point at a textured floor or table surface first")
-                    }
-                }
-            }
-            true
-        }
-
-        // Per-frame animation loop (60 FPS ARCore render thread)
-        arSceneView.onFrame = { _ ->
+        sceneView.onFrame = { _ ->
             val nowNs = System.nanoTime()
             val dt = if (lastFrameNs == 0L) 0.016f
             else ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
             lastFrameNs = nowNs
             elapsedSec += dt
 
-            updateAarti(dt)
-            updatePetals(dt)
-            updateJapaMalaPose(dt, snap = false)
-            updateJapaWheelAnimation(dt)
+            if (!darshanArActive) {
+                updateAarti(dt, normalAltar)
+                updatePetals(dt)
+                updateJapaWheelAnimation(dt)
+            }
         }
     }
 
-    private fun placeAltarAtHit(hit: com.google.ar.core.HitResult) {
-        val anchor = hit.createAnchor() ?: return
-        val newAnchorNode = AnchorNode(arSceneView.engine, anchor).apply {
-            isEditable = true
-        }
-
-        val engine = arSceneView.engine
-        val matLoader = arSceneView.materialLoader
+    private fun createAltarBundle(
+        engine: Engine,
+        matLoader: MaterialLoader,
+        modelLoader: ModelLoader,
+        includeFloorDisc: Boolean,
+        onModelReady: (() -> Unit)? = null
+    ): AltarBundle {
         val marbleMat = matLoader.createColorInstance(
             color = Color.rgb(245, 238, 224),
             metallic = 0.04f,
@@ -206,6 +209,20 @@ class MainActivity : AppCompatActivity() {
         )
 
         val altar = Node(engine)
+
+        if (includeFloorDisc) {
+            val floorMat = matLoader.createColorInstance(
+                color = Color.rgb(24, 28, 44),
+                metallic = 0.18f,
+                roughness = 0.28f,
+                reflectance = 0.4f
+            )
+            val floorDisc = CylinderNode(engine, 0.72f, 0.008f, materialInstance = floorMat).apply {
+                position = Position(0f, -0.004f, 0f)
+            }
+            altar.addChildNode(floorDisc)
+        }
+
         // Three-tiered marble Simhasana pedestal
         val tier1 = CylinderNode(engine, 0.28f, 0.05f, materialInstance = marbleMat).apply {
             position = Position(0f, 0.025f, 0f)
@@ -223,13 +240,12 @@ class MainActivity : AppCompatActivity() {
             position = Position(0f, 0.17f, 0f)
         }
 
-        // Warm sanctuary halo light over the altar
         val altarLight = LightNode(engine, LightManager.Type.POINT) {
-            color(1.0f, 0.86f, 0.62f)
-            intensity(70_000f)
-            falloff(2.0f)
+            color(1.0f, 0.88f, 0.68f)
+            intensity(85_000f)
+            falloff(2.2f)
         }.apply {
-            position = Position(0f, 0.62f, 0.25f)
+            position = Position(0f, 0.65f, 0.35f)
         }
 
         altar.addChildNode(tier1)
@@ -264,46 +280,162 @@ class MainActivity : AppCompatActivity() {
         diya.addChildNode(dLight)
         altar.addChildNode(diya)
 
-        diyaNode = diya
-        diyaLight = dLight
-
-        newAnchorNode.addChildNode(altar)
-        arSceneView.addChildNode(newAnchorNode)
-
-        anchorNode = newAnchorNode
-        altarRoot = altar
-        arSceneView.planeRenderer.isVisible = false
-        tvPlacementHint.visibility = View.GONE
-        vibratePulse(25)
-
-        // Load accurate Radha Krishna 3D GLB model asynchronously onto the Simhasana
-        tvPlacementHint.visibility = View.VISIBLE
-        tvPlacementHint.text = "Loading Radha Krishna 3D Murti..."
+        // Load Radha Krishna 3D GLB model onto the Simhasana
         lifecycleScope.launch {
-            val instance = arSceneView.modelLoader.createModelInstance(
-                assetFileLocation = "models/krishna.glb"
-            )
-            val murtiNode = ModelNode(
-                modelInstance = instance,
-                scaleToUnits = 0.44f,
-                centerOrigin = Position(0f, -0.5f, 0f)
-            ).apply {
-                position = Position(0f, 0.172f, 0f)
+            try {
+                val instance = modelLoader.createModelInstance(assetFileLocation = "models/krishna.glb")
+                val murtiNode = ModelNode(
+                    modelInstance = instance,
+                    scaleToUnits = 0.44f,
+                    centerOrigin = Position(0f, -0.5f, 0f)
+                ).apply {
+                    position = Position(0f, 0.172f, 0f)
+                }
+                altar.addChildNode(murtiNode)
+            } finally {
+                onModelReady?.invoke()
             }
-            altar.addChildNode(murtiNode)
+        }
+
+        return AltarBundle(altar, diya, engine, matLoader)
+    }
+
+    // ==================== DARSHAN AR MODE (ONLY FOR DARSHAN) ====================
+
+    private fun setDarshanArEnabled(enabled: Boolean) {
+        if (darshanArActive == enabled) return
+        darshanArActive = enabled
+
+        btnDarshanAr.text = if (enabled) "AR: On" else "AR: Off"
+        btnDarshanAr.setBackgroundResource(if (enabled) R.drawable.bg_gold_pill else R.drawable.bg_glass_pill)
+        btnDarshanAr.setTextColor(if (enabled) Color.parseColor("#1B1203") else Color.parseColor("#FAF5EA"))
+        btnReplace.visibility = if (enabled) View.VISIBLE else View.GONE
+
+        clearPetals()
+        aartiActive = false
+        btnOfferAarti.setBackgroundResource(R.drawable.bg_glass_pill)
+        btnOfferAarti.setTextColor(Color.parseColor("#FAF5EA"))
+
+        if (enabled) {
+            sceneView.visibility = View.GONE
+            arContainer.visibility = View.VISIBLE
+            startARSessionView()
+        } else {
+            stopARSessionView()
+            arContainer.visibility = View.GONE
+            sceneView.visibility = View.VISIBLE
             tvPlacementHint.visibility = View.GONE
         }
     }
 
+    private fun startARSessionView() {
+        stopARSessionView()
+        val arView = ARSceneView(this).apply {
+            lifecycle = this@MainActivity.lifecycle
+            planeRenderer.isEnabled = true
+            planeRenderer.isVisible = true
+            configureSession { _, config ->
+                config.depthMode = Config.DepthMode.AUTOMATIC
+                config.instantPlacementMode = Config.InstantPlacementMode.LOCAL_Y_UP
+                config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
+                config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+            }
+            setOnTouchListener { _, event ->
+                if (arAnchorNode != null) return@setOnTouchListener false
+                if (event.action == MotionEvent.ACTION_UP) {
+                    val f = frame
+                    if (f != null) {
+                        val hit = f.hitTest(event.x, event.y).firstOrNull { result ->
+                            val t = result.trackable
+                            t is Plane &&
+                                t.trackingState == TrackingState.TRACKING &&
+                                t.isPoseInPolygon(result.hitPose)
+                        } ?: f.hitTest(event.x, event.y).firstOrNull()
+
+                        if (hit != null) {
+                            placeAltarInAR(this, hit)
+                        } else {
+                            showToast("Point at a floor or table surface first")
+                        }
+                    }
+                }
+                true
+            }
+            onFrame = { _ ->
+                val nowNs = System.nanoTime()
+                val dt = if (lastFrameNs == 0L) 0.016f
+                else ((nowNs - lastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastFrameNs = nowNs
+                elapsedSec += dt
+
+                updateAarti(dt, arAltar)
+                updatePetals(dt)
+            }
+        }
+
+        arContainer.addView(
+            arView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        arSceneView = arView
+        tvPlacementHint.text = "Move phone slowly over a floor or table, then tap to anchor Krishna in AR"
+        tvPlacementHint.visibility = View.VISIBLE
+    }
+
+    private fun placeAltarInAR(arView: ARSceneView, hit: HitResult) {
+        val anchor = hit.createAnchor() ?: return
+        val newAnchor = AnchorNode(arView.engine, anchor).apply {
+            isEditable = true
+        }
+        tvPlacementHint.text = "Loading Radha Krishna 3D Murti..."
+        val bundle = createAltarBundle(
+            engine = arView.engine,
+            matLoader = arView.materialLoader,
+            modelLoader = arView.modelLoader,
+            includeFloorDisc = false
+        ) {
+            if (darshanArActive) {
+                tvPlacementHint.visibility = View.GONE
+            }
+        }
+        newAnchor.addChildNode(bundle.root)
+        arView.addChildNode(newAnchor)
+        arAnchorNode = newAnchor
+        arAltar = bundle
+        arView.planeRenderer.isVisible = false
+        vibratePulse(25)
+    }
+
+    private fun stopARSessionView() {
+        arAnchorNode?.let { anchor ->
+            arSceneView?.removeChildNode(anchor)
+            anchor.destroy()
+        }
+        arAnchorNode = null
+        arAltar = null
+        arSceneView?.let { arView ->
+            arContainer.removeView(arView)
+            arView.destroy()
+        }
+        arSceneView = null
+    }
+
+    // ==================== OFFERINGS (SHARED NORMAL & AR DARSHAN) ====================
+
+    private fun activeAltarBundle(): AltarBundle? {
+        return if (darshanArActive) arAltar else normalAltar
+    }
+
     private fun triggerPushpanjali() {
-        val root = altarRoot ?: run {
+        val bundle = activeAltarBundle() ?: run {
             showToast("Tap a detected surface to place the Altar first")
             return
         }
-        val engine = arSceneView.engine
-        val matLoader = arSceneView.materialLoader
-        val marigold = matLoader.createColorInstance(Color.rgb(255, 175, 25), 0.0f, 0.6f, 0.2f)
-        val crimson = matLoader.createColorInstance(Color.rgb(205, 28, 68), 0.0f, 0.6f, 0.2f)
+        val marigold = bundle.matLoader.createColorInstance(Color.rgb(255, 175, 25), 0.0f, 0.6f, 0.2f)
+        val crimson = bundle.matLoader.createColorInstance(Color.rgb(205, 28, 68), 0.0f, 0.6f, 0.2f)
 
         repeat(60) { idx ->
             val angle = Random.nextFloat() * (2f * PI.toFloat())
@@ -313,7 +445,7 @@ class MainActivity : AppCompatActivity() {
             val y = 0.72f + Random.nextFloat() * 0.28f
 
             val petalNode = CubeNode(
-                engine = engine,
+                engine = bundle.engine,
                 size = Size(0.022f, 0.003f, 0.028f),
                 materialInstance = if (idx % 2 == 0) marigold else crimson
             ).apply {
@@ -324,10 +456,11 @@ class MainActivity : AppCompatActivity() {
                     Random.nextFloat() * 180f
                 )
             }
-            root.addChildNode(petalNode)
+            bundle.root.addChildNode(petalNode)
             petals.add(
                 Petal(
                     node = petalNode,
+                    parent = bundle.root,
                     x = x,
                     y = y,
                     z = z,
@@ -350,7 +483,7 @@ class MainActivity : AppCompatActivity() {
                 p.x += sin(elapsedSec * 2.4f + p.phase) * 0.10f * dt
                 p.z += cos(elapsedSec * 2.0f + p.phase) * 0.10f * dt
 
-                val floorY = if (kotlin.math.hypot(p.x, p.z) < 0.16f) 0.175f else 0.006f
+                val floorY = if (hypot(p.x, p.z) < 0.16f) 0.175f else 0.006f
                 if (p.y <= floorY) {
                     p.y = floorY
                     p.settled = true
@@ -368,15 +501,20 @@ class MainActivity : AppCompatActivity() {
                 val remain = (1f - p.age / 7.5f).coerceIn(0f, 1f)
                 p.node.scale = Scale(remain)
                 if (remain <= 0.02f) {
-                    altarRoot?.removeChildNode(p.node)
+                    p.parent.removeChildNode(p.node)
                     iter.remove()
                 }
             }
         }
     }
 
-    private fun updateAarti(dt: Float) {
-        val diya = diyaNode ?: return
+    private fun clearPetals() {
+        petals.forEach { it.parent.removeChildNode(it.node) }
+        petals.clear()
+    }
+
+    private fun updateAarti(dt: Float, bundle: AltarBundle?) {
+        val diya = bundle?.diyaNode ?: return
         if (!aartiActive) {
             diya.isVisible = false
             return
@@ -389,10 +527,12 @@ class MainActivity : AppCompatActivity() {
         diya.position = Position(x, y, z)
     }
 
+    // ==================== MODE B: NON-AR JAPA MALA ====================
+
     private fun buildJapaMalaNode() {
-        val engine = arSceneView.engine
-        val matLoader = arSceneView.materialLoader
-        val tulsiMat = matLoader.createColorInstance(Color.rgb(164, 108, 60), 0.08f, 0.52f, 0.35f)
+        val engine = sceneView.engine
+        val matLoader = sceneView.materialLoader
+        val tulsiMat = matLoader.createColorInstance(Color.rgb(168, 112, 62), 0.08f, 0.50f, 0.35f)
         val goldMat = matLoader.createColorInstance(Color.rgb(255, 218, 78), 0.35f, 0.16f, 0.95f)
         tulsiMaterial = tulsiMat
         activeGoldMaterial = goldMat
@@ -400,34 +540,31 @@ class MainActivity : AppCompatActivity() {
         val tasselMat = matLoader.createColorInstance(Color.rgb(220, 44, 52), 0.05f, 0.65f, 0.25f)
 
         val container = Node(engine).apply {
-            position = Position(0f, 0.02f, -0.48f)
+            position = Position(0f, 0.02f, 0f)
         }
 
-        // Dedicated warm key lights front & back so beads are clearly lit in any room
-        val malaLightFront = LightNode(engine, LightManager.Type.POINT) {
+        val malaLight = LightNode(engine, LightManager.Type.POINT) {
             color(1.0f, 0.90f, 0.68f)
-            intensity(75_000f)
-            falloff(1.8f)
+            intensity(85_000f)
+            falloff(2.0f)
         }.apply {
-            position = Position(0f, 0.08f, 0.32f)
+            position = Position(0f, 0.08f, 0.35f)
         }
-        container.addChildNode(malaLightFront)
+        container.addChildNode(malaLight)
 
-        // 108 Tulsi Beads arranged along an ergonomic teardrop oval
         for (i in 0 until SadhanaStore.BEADS_PER_ROUND) {
-            val bead = SphereNode(engine, 0.0085f, materialInstance = tulsiMat)
+            val bead = SphereNode(engine, 0.0092f, materialInstance = tulsiMat)
             container.addChildNode(bead)
             malaBeads.add(bead)
         }
 
-        // Enlarged Sumeru Bead + Golden Cap + Silk Tassel
         val sumeruGroup = Node(engine)
-        val sumeru = SphereNode(engine, 0.0145f, materialInstance = sumeruMat)
-        val sumeruCap = CylinderNode(engine, 0.010f, 0.011f, materialInstance = goldMat).apply {
-            position = Position(0f, -0.013f, 0f)
+        val sumeru = SphereNode(engine, 0.0155f, materialInstance = sumeruMat)
+        val sumeruCap = CylinderNode(engine, 0.0105f, 0.011f, materialInstance = goldMat).apply {
+            position = Position(0f, -0.0135f, 0f)
         }
-        val sumeruTassel = CylinderNode(engine, 0.0055f, 0.044f, materialInstance = tasselMat).apply {
-            position = Position(0f, -0.039f, 0f)
+        val sumeruTassel = CylinderNode(engine, 0.0058f, 0.044f, materialInstance = tasselMat).apply {
+            position = Position(0f, -0.040f, 0f)
         }
         sumeruGroup.addChildNode(sumeru)
         sumeruGroup.addChildNode(sumeruCap)
@@ -437,61 +574,6 @@ class MainActivity : AppCompatActivity() {
 
         malaContainer = container
         setActiveBeadTarget(store.currentBead, snap = true)
-    }
-
-    private fun updateJapaMalaPose(dt: Float, snap: Boolean) {
-        if (currentMode != "japa") return
-        val container = malaContainer ?: return
-
-        val arPose = arSceneView.frame?.camera?.pose
-        val camX: Float
-        val camY: Float
-        val camZ: Float
-        val fx: Float
-        val fz: Float
-
-        if (arPose != null) {
-            camX = arPose.tx()
-            camY = arPose.ty()
-            camZ = arPose.tz()
-            // ARCore camera pose zAxis points backward from screen; -zAxis is forward
-            val zAxis = arPose.zAxis
-            fx = -zAxis[0]
-            fz = -zAxis[2]
-        } else {
-            val cam = arSceneView.cameraNode
-            val wp = cam.worldPosition
-            val fwd = cam.forwardDirection
-            camX = wp.x
-            camY = wp.y
-            camZ = wp.z
-            fx = fwd.x
-            fz = fwd.z
-        }
-
-        val fLen = kotlin.math.hypot(fx, fz)
-        val nx = if (fLen > 0.001f) fx / fLen else 0f
-        val nz = if (fLen > 0.001f) fz / fLen else -1f
-
-        val targetX = camX + nx * 0.48f
-        val targetY = camY + 0.02f
-        val targetZ = camZ + nz * 0.48f
-
-        if (snap) {
-            container.position = Position(targetX, targetY, targetZ)
-        } else {
-            val cur = container.position
-            val alpha = (dt * 7.5f).coerceIn(0f, 1f)
-            container.position = Position(
-                cur.x + (targetX - cur.x) * alpha,
-                cur.y + (targetY - cur.y) * alpha,
-                cur.z + (targetZ - cur.z) * alpha
-            )
-        }
-
-        // Orient +Z of Mala oval directly back toward the camera (nx=0, nz=-1 => yaw=0)
-        val yawDeg = Math.toDegrees(kotlin.math.atan2((-nx).toDouble(), (-nz).toDouble())).toFloat()
-        container.rotation = Rotation(0f, yawDeg, 0f)
     }
 
     private fun setActiveBeadTarget(activeIndex: Int, snap: Boolean = false) {
@@ -552,8 +634,8 @@ class MainActivity : AppCompatActivity() {
         fun teardropPos(uRaw: Float): Position {
             val u = ((uRaw % 1f) + 1f) % 1f
             val theta = u * 2f * PI.toFloat()
-            val x = sin(theta) * 0.105f * (0.76f + 0.24f * (1f - cos(theta)) * 0.5f)
-            val y = cos(theta) * 0.135f
+            val x = sin(theta) * 0.11f * (0.76f + 0.24f * (1f - cos(theta)) * 0.5f)
+            val y = cos(theta) * 0.142f
             val z = -cos(theta) * 0.022f
             return Position(x, y, z)
         }
@@ -580,6 +662,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ==================== MODE SWITCHING ====================
+
     private fun switchMode(mode: String) {
         currentMode = mode
         val isDarshan = mode == "darshan"
@@ -592,27 +676,49 @@ class MainActivity : AppCompatActivity() {
         btnModeJapa.setBackgroundResource(if (!isDarshan) R.drawable.bg_gold_pill else android.R.color.transparent)
         btnModeJapa.setTextColor(if (!isDarshan) Color.parseColor("#1B1203") else Color.parseColor("#C2B8A3"))
 
-        anchorNode?.isVisible = isDarshan
-        val container = malaContainer
-        if (container != null) {
-            if (!isDarshan && !malaAttached) {
-                arSceneView.addChildNode(container)
-                malaAttached = true
-            } else if (isDarshan && malaAttached) {
-                arSceneView.removeChildNode(container)
-                malaAttached = false
+        if (!isDarshan) {
+            // AR mode NEVER applies to Japa: cleanly turn off AR camera if it was running
+            if (darshanArActive) {
+                setDarshanArEnabled(false)
+            }
+            normalAltar?.root?.isVisible = false
+            malaContainer?.let { container ->
+                if (!malaAttached) {
+                    sceneView.addChildNode(container)
+                    malaAttached = true
+                }
+            }
+            sceneView.cameraManipulator = SceneView.createDefaultCameraManipulator(
+                orbitHomePosition = Position(0f, 0.02f, 0.46f),
+                targetPosition = Position(0f, 0.02f, 0f)
+            )
+            setActiveBeadTarget(store.currentBead, snap = true)
+        } else {
+            malaContainer?.let { container ->
+                if (malaAttached) {
+                    sceneView.removeChildNode(container)
+                    malaAttached = false
+                }
+            }
+            normalAltar?.root?.isVisible = true
+            sceneView.cameraManipulator = SceneView.createDefaultCameraManipulator(
+                orbitHomePosition = Position(0f, 0.48f, 1.15f),
+                targetPosition = Position(0f, 0.25f, 0f)
+            )
+            if (!darshanArActive) {
+                tvPlacementHint.visibility = View.GONE
             }
         }
-        if (!isDarshan) {
-            updateJapaMalaPose(0.016f, snap = true)
-            setActiveBeadTarget(store.currentBead, snap = true)
-        }
-        arSceneView.planeRenderer.isVisible = isDarshan && anchorNode == null
     }
 
     private fun setupHUDListeners() {
         btnModeDarshan.setOnClickListener { switchMode("darshan") }
         btnModeJapa.setOnClickListener { switchMode("japa") }
+
+        btnDarshanAr.setOnClickListener {
+            if (currentMode != "darshan") return@setOnClickListener
+            setDarshanArEnabled(!darshanArActive)
+        }
 
         btnTanpura.setOnClickListener {
             if (!audio.soundEnabled) {
@@ -632,7 +738,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnOfferFlowers).setOnClickListener { triggerPushpanjali() }
 
         btnOfferAarti.setOnClickListener {
-            if (anchorNode == null) {
+            if (activeAltarBundle() == null) {
                 showToast("Tap a detected surface to place the Altar first")
                 return@setOnClickListener
             }
@@ -646,21 +752,20 @@ class MainActivity : AppCompatActivity() {
             vibratePulse(20)
         }
 
-        findViewById<Button>(R.id.btnReplace).setOnClickListener {
-            anchorNode?.let {
-                arSceneView.removeChildNode(it)
-                it.destroy()
+        btnReplace.setOnClickListener {
+            if (!darshanArActive) return@setOnClickListener
+            arAnchorNode?.let { anchor ->
+                arSceneView?.removeChildNode(anchor)
+                anchor.destroy()
             }
-            anchorNode = null
-            altarRoot = null
-            diyaNode = null
-            diyaLight = null
-            petals.clear()
+            arAnchorNode = null
+            arAltar = null
+            clearPetals()
             aartiActive = false
             btnOfferAarti.setBackgroundResource(R.drawable.bg_glass_pill)
             btnOfferAarti.setTextColor(Color.parseColor("#FAF5EA"))
-            arSceneView.planeRenderer.isVisible = true
-            tvPlacementHint.text = "Move phone slowly over a floor or table, then tap a glowing surface to anchor Krishna"
+            arSceneView?.planeRenderer?.isVisible = true
+            tvPlacementHint.text = "Move phone slowly over a floor or table, then tap to anchor Krishna in AR"
             tvPlacementHint.visibility = View.VISIBLE
         }
 
@@ -742,6 +847,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopARSessionView()
         audio.stopTanpura()
     }
 }
